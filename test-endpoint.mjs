@@ -33,9 +33,11 @@ import {
   dayKey,
   decodeLog,
   dshHome,
+  foldAgoraSessionJson,
   foldSessionText,
   indexPath,
   readIndex,
+  scanAgoraSessionFiles,
   scanSessionFiles,
   todayStart,
   totalOf,
@@ -180,7 +182,9 @@ function check(label, condition, detail) {
 // route reads only the newest log revision per session; this reads the same
 // files through the same helper, so a mismatch means the shaping is wrong.
 async function independentTotal(days) {
-  const files = await scanSessionFiles(dshHome())
+  const home = dshHome()
+  const files = await scanSessionFiles(home)
+  const agoraFiles = await scanAgoraSessionFiles(home)
   const sinceDay = dayKey(windowStart(days))
   const byDay = new Map()
   for (const info of files.values()) {
@@ -192,6 +196,15 @@ async function independentTotal(days) {
     }
     foldSessionText(text, byDay)
   }
+  for (const info of agoraFiles.values()) {
+    let text
+    try {
+      text = await fs.readFile(info.path, 'utf8')
+    } catch {
+      continue
+    }
+    foldAgoraSessionJson(text, byDay)
+  }
   let tokens = 0
   let calls = 0
   for (const [day, buckets] of byDay) {
@@ -201,7 +214,7 @@ async function independentTotal(days) {
       calls += bucket.calls
     }
   }
-  return { sessions: files.size, tokens, calls }
+  return { sessions: files.size + agoraFiles.size, tokens, calls }
 }
 
 console.log('--- GET /report?days=30 ---')
@@ -238,8 +251,8 @@ check('total equals the four disjoint buckets',
 check('reasoning is excluded from the total',
   usage.models.filter((m) => m.reasoning > 0)
     .every((m) => m.total === m.input + m.output + m.cacheRead + m.cacheWrite))
-check('every row with tokens carries a cost',
-  usage.models.every((m) => m.total === 0 || m.cost > 0))
+check('every priced non-local row with tokens carries a cost',
+  usage.models.every((m) => m.total === 0 || m.label === '本地模型' || m.cost > 0))
 
 console.log('\n--- hourly ---')
 check('hours is an array', Array.isArray(usage.hours))
@@ -310,9 +323,10 @@ check('custom range is reported as custom', custom.mode === 'custom', custom.mod
 check('custom range echoes its bounds',
   custom.fromDay === oldestDay && custom.toDay === newestDay,
   custom.fromDay + ' -> ' + custom.toDay)
+const expectedSpanDays = Math.round((new Date(newestDay + 'T00:00:00Z') - new Date(oldestDay + 'T00:00:00Z')) / 86400000) + 1
 check('custom range covers every day in between',
-  custom.windowDays === usage.windowDays,
-  `${custom.windowDays} vs ${usage.windowDays}`)
+  custom.windowDays === expectedSpanDays,
+  `${custom.windowDays} vs ${expectedSpanDays}`)
 check('custom range totals match the trailing window over the same days',
   custom.total.total === usage.total.total && custom.total.calls === usage.total.calls,
   `${custom.total.total} vs ${usage.total.total}`)
@@ -338,7 +352,7 @@ check('an impossible date falls back to days',
   badFrom.mode + '/' + badFrom.windowDays)
 
 const wide = JSON.parse((await callRoute(
-  '/dshx-token-cost/report?from=2020-01-01&to=2026-10-11')).body).usage
+  `/dshx-token-cost/report?from=2020-01-01&to=${todayKey()}`)).body).usage
 check('an over-wide range is clamped to the maximum',
   wide.windowDays === wide.meta.maxDays, 'got ' + wide.windowDays)
 check('an over-wide range is clamped to 365',

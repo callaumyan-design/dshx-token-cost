@@ -33,12 +33,14 @@ import {
   describeError,
   dshHome,
   emptyBucket,
+  foldAgoraSessionJson,
   foldSessionText,
   indexPath,
   isDayKey,
   previousDay,
   pruneIndex,
   readIndex,
+  scanAgoraSessionFiles,
   scanSessionFiles,
   serializeDays,
   serializeHours,
@@ -119,6 +121,8 @@ async function buildIndex() {
 
   const index = await readIndex(file)
   const files = await scanSessionFiles(home)
+  const agoraFiles = await scanAgoraSessionFiles(home)
+  for (const [id, info] of agoraFiles) files.set(id, info)
 
   const changed = []
   for (const [id, info] of files) {
@@ -138,16 +142,20 @@ async function buildIndex() {
   let decoded = 0
   let failed = 0
   for (const [id, info] of changed) {
-    let text
+    const byDay = new Map()
+    const byHour = new Map()
     try {
-      text = decodeLog(await fs.readFile(info.path))
+      if (info.kind === 'agora') {
+        const raw = await fs.readFile(info.path, 'utf8')
+        foldAgoraSessionJson(raw, byDay, byHour)
+      } else {
+        const text = decodeLog(await fs.readFile(info.path))
+        foldSessionText(text, byDay, byHour)
+      }
     } catch {
       failed += 1
       continue
     }
-    const byDay = new Map()
-    const byHour = new Map()
-    foldSessionText(text, byDay, byHour)
     index.sessions[id] = {
       size: info.size,
       mtimeMs: info.mtimeMs,
@@ -174,6 +182,7 @@ async function buildIndex() {
     index,
     stats: {
       sessionsOnDisk: files.size,
+      agoraSessionsOnDisk: agoraFiles.size,
       sessionsIndexed: Object.keys(index.sessions).length,
       decoded,
       failed,
@@ -482,6 +491,7 @@ function shapeReport(index, stats, window, exchange) {
       unpricedModels: [...unpriced],
       routeCount: routes.size,
       sessionsOnDisk: stats.sessionsOnDisk,
+      agoraSessionsOnDisk: stats.agoraSessionsOnDisk ?? 0,
       sessionsIndexed: stats.sessionsIndexed,
       decoded: stats.decoded,
       failed: stats.failed,

@@ -1601,6 +1601,7 @@ window.__ModuleLoader__.load({
                         : '')
                   + '。 统计本机会话日志中的模型调用，'
                   + '含 ' + (meta ? count(meta.sessionsOnDisk) : '—') + ' 个会话'
+                  + (meta && meta.agoraSessionsOnDisk > 0 ? '（含 ' + count(meta.agoraSessionsOnDisk) + ' 场枢机议事）' : '')
                   + (meta && meta.routeCount ? '、' + meta.routeCount + ' 条 provider 路由' : '')
                   + '；合计 token 为输入、输出、缓存读、缓存写四项之和。'),
                 React.createElement('div', null,

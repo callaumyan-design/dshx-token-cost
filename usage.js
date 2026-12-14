@@ -445,6 +445,118 @@ export async function scanSessionFiles(home) {
   return found
 }
 
+/**
+ * Find every saved Agora Council (`dshx-agora-council`) session JSON under
+ * `<home>/dshx-agora-council/sessions`. Keys are prefixed with `agora:` so
+ * they never collide with DSH conversation UUIDs in the shared index.
+ *
+ * @param home - resolved dsh home directory.
+ * @returns Map<string, {path, size, mtimeMs, revision, kind}>.
+ */
+export async function scanAgoraSessionFiles(home) {
+  const found = new Map()
+  const root = path.join(home, 'dshx-agora-council', 'sessions')
+  let entries
+  try {
+    entries = await fs.readdir(root, { withFileTypes: true })
+  } catch {
+    return found
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+    const id = 'agora:' + entry.name.slice(0, -5)
+    const full = path.join(root, entry.name)
+    try {
+      const stat = await fs.stat(full)
+      found.set(id, {
+        path: full,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        revision: 0,
+        kind: 'agora',
+      })
+    } catch {
+      // Vanished mid-scan: skip cleanly.
+    }
+  }
+  return found
+}
+
+/**
+ * Fold one saved Agora Council session JSON into the same `days × models`
+ * and `days × hours × models` buckets used by DSH conversation logs.
+ *
+ * @param text - raw UTF-8 JSON content of one agora session file.
+ * @param into - accumulator: Map<dayKey, Map<label, bucket>>.
+ * @param hoursInto - optional hourly accumulator.
+ * @returns `{ attributed, orphan }` counts for diagnostics.
+ */
+export function foldAgoraSessionJson(text, into, hoursInto) {
+  let session
+  try {
+    session = JSON.parse(text)
+  } catch {
+    return { attributed: 0, orphan: 0 }
+  }
+  const calls = Array.isArray(session?.usageCalls) ? session.usageCalls : []
+  const fallbackTime = Date.parse(session?.createdAt || '') || 0
+  let attributed = 0
+
+  for (const call of calls) {
+    if (!call || typeof call !== 'object') continue
+    const provider = typeof call.provider === 'string' && call.provider ? call.provider : 'unknown'
+    const model = typeof call.model === 'string' && call.model ? call.model : provider
+    const time = typeof call.tsMs === 'number' && Number.isFinite(call.tsMs) ? call.tsMs : fallbackTime
+    if (time <= 0) continue
+
+    const usage = {
+      inputTokens: numberOr(call.input),
+      outputTokens: numberOr(call.output),
+      cacheReadTokens: numberOr(call.cacheRead),
+      cacheWriteTokens: numberOr(call.cacheWrite),
+      reasoningTokens: numberOr(call.reasoning),
+    }
+    const label = bucketKey(provider, model)
+    const route = rowKey(provider, model)
+    const day = dayKey(time)
+
+    let byDay = into.get(day)
+    if (byDay === undefined) {
+      byDay = new Map()
+      into.set(day, byDay)
+    }
+    let bucket = byDay.get(label)
+    if (bucket === undefined) {
+      bucket = emptyBucket(label)
+      byDay.set(label, bucket)
+    }
+    addUsage(bucket, route, usage)
+
+    if (hoursInto !== undefined && hoursInto !== null) {
+      const hour = new Date(time).getHours()
+      let hoursOfDay = hoursInto.get(day)
+      if (hoursOfDay === undefined) {
+        hoursOfDay = new Map()
+        hoursInto.set(day, hoursOfDay)
+      }
+      let byLabel = hoursOfDay.get(hour)
+      if (byLabel === undefined) {
+        byLabel = new Map()
+        hoursOfDay.set(hour, byLabel)
+      }
+      let hourBucket = byLabel.get(label)
+      if (hourBucket === undefined) {
+        hourBucket = emptyBucket(label)
+        byLabel.set(label, hourBucket)
+      }
+      addUsage(hourBucket, route, usage)
+    }
+    attributed += 1
+  }
+
+  return { attributed, orphan: 0 }
+}
+
 // ---------------------------------------------------------------------------
 // the persistent index
 // ---------------------------------------------------------------------------

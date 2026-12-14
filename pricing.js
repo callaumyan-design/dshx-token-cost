@@ -29,8 +29,11 @@
 // gateways, or account pools, where no per-token invoice exists at all — the
 // whole point of this panel is to *estimate* what the same tokens would cost
 // on metered billing. Rates are list prices as published by the vendor on
-// 2026-10-11; DeepSeek's current table took effect 2026-09-10 and Google's
-// Flash introductory rates are scheduled to double on 2027-01-01.
+// 2026-12-08; DeepSeek's current table took effect 2026-09-10. Google's
+// 3.x Flash introductory rates double on 2027-01-01. Gemini 4 Carbon / Argon
+// introductory rates doubled on 2026-12-01 and the book now carries the
+// post-introductory $4 / $20 / $0.20 row; GPT-5.6 Sol's promotional rate
+// ended 2026-11-30 and the book carries its standard $5 / $30 row.
 
 /**
  * Vendors bill weekdays 09:00–12:00 and 14:00–18:00 Beijing time at double the
@@ -51,7 +54,7 @@ export const PEAK_MULTIPLIER = 2
 export const USD_TO_CNY = 7.1
 
 /** The date these rates were last checked against vendor price pages. */
-export const PRICES_AS_OF = '2026-10-11'
+export const PRICES_AS_OF = '2026-12-08'
 
 /**
  * Mark a price as quoted in CNY rather than USD.
@@ -84,8 +87,24 @@ const PRICE_FIELDS = ['in', 'out', 'cacheRead', 'cacheWrite']
  *   cacheWrite cache write, USD / 1M (absent → 0; most vendors do not bill it)
  */
 export const RULES = [
+  // ---- Self-hosted -------------------------------------------------------
+  // A model served from this machine (`local/Qwen4-35B-A3B-UD-Q4_K_XL` and
+  // friends) has no per-token invoice at all: the cost is electricity, not an
+  // API line item. Pricing it at the catch-all's mid-tier rate would invent
+  // spend that never happened, and leaving it unpriced would make the panel
+  // warn about a model that is behaving exactly as intended. Zero is the
+  // honest number, and the label says why.
+  {
+    provider: 'local',
+    match: /.*/,
+    label: '本地模型',
+    in: 0, out: 0, cacheRead: 0, cacheWrite: 0,
+  },
+
   // ---- DeepSeek ----------------------------------------------------------
   // Off-peak list prices effective 2026-09-10. Peak is 2x.
+  // Re-checked against api-docs.deepseek.com on 2026-12-08: unchanged
+  // (V4 Pro off-peak $0.66 / $1.98, cache hit $0.022 at the day's rate).
   //
   // One account reaches DeepSeek through several provider ids — the official
   // route plus personal gateways (`deepseek`, `deepseek-account`). A token
@@ -116,11 +135,56 @@ export const RULES = [
     cacheRead: cny(0.02),
   },
 
-  // ---- Anthropic ---------------------------------------------------------
-  // claude.com/pricing, 2026-10-11.
+  // ---- Alibaba Qwen --------------------------------------------------------
+  // Bailian (Model Studio) domestic list price, checked 2026-12-08:
+  // ¥10 in / ¥30 out / ¥0.5 implicit cache hit per 1M tokens; explicit cache
+  // creation ¥12.5 (5m) / ¥20 (1h). The international site publishes the same
+  // schedule as $1.50 / $4.50 / $0.075 ($1.875 5m write). qwen4-max-preview
+  // launched 2026-11-11 and went GA as `qwen4-max` on 2026-11-16 at the same
+  // price, so the rule matches the family, not the exact id.
   {
     provider: '*',
-    match: /fable-5\.1/i,
+    match: /qwen4-max/i,
+    label: 'Qwen4 Max',
+    in: cny(10),
+    out: cny(30),
+    cacheRead: cny(0.5),
+    cacheWrite: cny(12.5),
+  },
+
+  // ---- Anthropic ---------------------------------------------------------
+  // platform.claude.com/docs/en/about-claude/pricing, re-checked 2026-12-08:
+  // unchanged since 2026-11-22. Fable 5.2 added 2026-11-09; the Mythos line
+  // (5.2 / 5.1 / 5) is priced identically to the Fable of the same number and
+  // is listed separately on the vendor page, so it gets its own rows rather
+  // than falling through to the catch-all.
+  {
+    provider: '*',
+    match: /mythos-5-2|mythos-5\.2/i,
+    label: 'Claude Mythos 5.2',
+    in: 8, out: 40, cacheRead: 0.20, cacheWrite: 10,
+  },
+  {
+    provider: '*',
+    match: /mythos-5-1|mythos-5\.1/i,
+    label: 'Claude Mythos 5.1',
+    in: 10, out: 50, cacheRead: 0.25, cacheWrite: 12.5,
+  },
+  {
+    provider: '*',
+    match: /mythos-5/i,
+    label: 'Claude Mythos 5',
+    in: 10, out: 50, cacheRead: 1, cacheWrite: 12.5,
+  },
+  {
+    provider: '*',
+    match: /fable-5-2|fable-5\.2/i,
+    label: 'Claude Fable 5.2',
+    in: 8, out: 40, cacheRead: 0.20, cacheWrite: 10,
+  },
+  {
+    provider: '*',
+    match: /fable-5-1|fable-5\.1/i,
     label: 'Claude Fable 5.1',
     in: 10, out: 50, cacheRead: 0.25, cacheWrite: 12.5,
   },
@@ -205,21 +269,39 @@ export const RULES = [
   { provider: '*', match: /haiku/i, label: 'Claude Haiku', in: 1, out: 5, cacheRead: 0.10, cacheWrite: 1.25 },
 
   // ---- OpenAI ------------------------------------------------------------
-  // platform.openai.com/docs/pricing, short-context standard tier.
+  // developers.openai.com/api/docs/pricing, short-context standard tier,
+  // re-checked 2026-12-08. GPT-5.6 Sol's promotional rate ended 2026-11-30;
+  // the standard row is $5 / $30 with $0.50 cached input and $6.25 cache
+  // writes. GPT-6 Sol's cached input is $0.20 (it was carried as $0.10).
+  { provider: '*', match: /gpt-6\.3-astra/i, label: 'GPT-6.3 Astra', in: 8, out: 40, cacheRead: 0.40, cacheWrite: 10 },
+  { provider: '*', match: /gpt-6\.2-astra/i, label: 'GPT-6.2 Astra', in: 8, out: 40, cacheRead: 0.40, cacheWrite: 10 },
+  { provider: '*', match: /gpt-6\.2-sol/i, label: 'GPT-6.2 Sol', in: 2, out: 10, cacheRead: 0.10, cacheWrite: 2.5 },
+  { provider: '*', match: /gpt-6\.1-terra/i, label: 'GPT-6.1 Terra', in: 1, out: 5, cacheRead: 0.05, cacheWrite: 1.25 },
   { provider: '*', match: /gpt-6\.1-sol/i, label: 'GPT-6.1 Sol', in: 2, out: 10, cacheRead: 0.10, cacheWrite: 2.5 },
   { provider: '*', match: /gpt-6-astra/i, label: 'GPT-6 Astra', in: 10, out: 50, cacheRead: 1, cacheWrite: 12.5 },
-  { provider: '*', match: /gpt-6-sol/i, label: 'GPT-6 Sol', in: 2, out: 10, cacheRead: 0.10, cacheWrite: 2.5 },
+  { provider: '*', match: /gpt-6-sol/i, label: 'GPT-6 Sol', in: 2, out: 10, cacheRead: 0.20, cacheWrite: 2.5 },
   { provider: '*', match: /gpt-6-luna/i, label: 'GPT-6 Luna', in: 0.10, out: 0.50, cacheRead: 0.01, cacheWrite: 0.125 },
-  { provider: '*', match: /gpt-5\.6-sol/i, label: 'GPT-5.6 Sol', in: 4, out: 20, cacheRead: 0.40, cacheWrite: 5 },
+  { provider: '*', match: /gpt-5\.6-sol/i, label: 'GPT-5.6 Sol', in: 5, out: 30, cacheRead: 0.50, cacheWrite: 6.25 },
   { provider: '*', match: /gpt-5\.6-terra/i, label: 'GPT-5.6 Terra', in: 2, out: 12, cacheRead: 0.20, cacheWrite: 2.5 },
   { provider: '*', match: /gpt-5\.6-luna/i, label: 'GPT-5.6 Luna', in: 0.20, out: 1.20, cacheRead: 0.02, cacheWrite: 0.25 },
   { provider: '*', match: /oss-120b|gpt-oss/i, label: 'GPT-OSS 120B', in: 0.15, out: 0.60, cacheRead: 0.015 },
 
   // ---- Google ------------------------------------------------------------
-  // ai.google.dev/gemini-api/docs/pricing. 3.6/3.7/3.8 Flash carry an
-  // introductory rate that doubles on 2027-01-01.
+  // ai.google.dev/gemini-api/docs/pricing, re-checked 2026-12-08. 3.6/3.7/3.8
+  // Flash carry an introductory rate that doubles on 2027-01-01. Gemini 4
+  // Carbon/Argon's introductory rate ended 2026-11-30: from 2026-12-01 they
+  // are $4 / $20 with $0.20 cached input (batch $2 / $10). Hydrogen is the
+  // Gemini 4 Flash tier (released 2026-11-12); Neon effective 2026-11-18 at
+  // $3 / $15 / $0.15. 3.5 Flash-Lite updated to $0.30/$2.50 per the
+  // official-synced tracker (was $0.25/$1.50). Gemini 4 Live (2026-12-02,
+  // real-time voice) bills $0.75 / $4.50.
+  { provider: '*', match: /gemini-4-neon/i, label: 'Gemini 4 Neon', in: 3, out: 15, cacheRead: 0.15 },
+  { provider: '*', match: /gemini-4-carbon|gemini-4-argon/i, label: 'Gemini 4 Carbon/Argon', in: 4, out: 20, cacheRead: 0.20 },
+  { provider: '*', match: /gemini-4-hydrogen/i, label: 'Gemini 4 Hydrogen', in: 1.50, out: 7.50, cacheRead: 0.075 },
+  { provider: '*', match: /gemini-4-live/i, label: 'Gemini 4 Live', in: 0.75, out: 4.50, cacheRead: 0.075 },
   { provider: '*', match: /gemini-3\.8-flash|gemini-3\.7-flash|gemini-3\.6-flash|gemini-3-flash-agent/i, label: 'Gemini 3.x Flash', in: 0.75, out: 3.75, cacheRead: 0.075 },
-  { provider: '*', match: /gemini-3\.5-flash-lite|gemini-3\.1-flash-lite/i, label: 'Gemini Flash Lite', in: 0.25, out: 1.50, cacheRead: 0.025 },
+  { provider: '*', match: /gemini-3\.5-flash-lite/i, label: 'Gemini 3.5 Flash Lite', in: 0.30, out: 2.50, cacheRead: 0.03 },
+  { provider: '*', match: /gemini-3\.1-flash-lite/i, label: 'Gemini 3.1 Flash Lite', in: 0.25, out: 1.50, cacheRead: 0.025 },
   { provider: '*', match: /gemini-3\.5-flash/i, label: 'Gemini 3.5 Flash', in: 1.50, out: 9, cacheRead: 0.15 },
   { provider: '*', match: /gemini-3\.1-pro|gemini-pro-agent/i, label: 'Gemini 3.1 Pro', in: 2, out: 12, cacheRead: 0.20 },
   { provider: '*', match: /gemini-3-flash/i, label: 'Gemini 3 Flash', in: 0.50, out: 3, cacheRead: 0.05 },
@@ -229,21 +311,45 @@ export const RULES = [
   { provider: '*', match: /gemini/i, label: 'Gemini', in: 0.75, out: 3.75, cacheRead: 0.075 },
 
   // ---- Moonshot / Kimi ---------------------------------------------------
-  // Kimi K3 official API, $3 in / $15 out, $0.30 cached read.
+  // platform.kimi.ai/docs/pricing/chat, re-checked 2026-12-08: unchanged.
+  // K3.1 Pro is the newer, cheaper tier ($2/$10, $0.20 cached read); K3 stays
+  // $3/$15.
+  // K3-series cache writes are billed by lifetime (5m/1h); the book keeps
+  // the 1x-input convention for the single cacheWrite field.
+  { provider: '*', match: /k3\.1-pro|k3-1-pro/i, label: 'Kimi K3.1 Pro', in: 2, out: 10, cacheRead: 0.20, cacheWrite: 2 },
   { provider: '*', match: /k3-256k|kimi-k3|k3/i, label: 'Kimi K3', in: 3, out: 15, cacheRead: 0.30, cacheWrite: 3 },
   { provider: '*', match: /kimi/i, label: 'Kimi', in: 3, out: 15, cacheRead: 0.30, cacheWrite: 3 },
 
+  // ---- MiniMax -----------------------------------------------------------
+  // platform.minimax.io/docs/pricing/overview, checked 2026-12-08: M4 is
+  // $0.80 in / $3.10 out / $0.05 cached read on the international pay-as-you-go
+  // API (the China platform lists ¥5 / ¥20 / ¥0.3). M3.1 Flash is the cheap
+  // tier at $0.15 / $0.60. Reached here through the `commandcode` gateway,
+  // which relays `minimax/minimax-m4`; before this row it fell through to the
+  // catch-all and was reported as unpriced.
+  { provider: '*', match: /minimax-m4|minimax\/m4/i, label: 'MiniMax M4', in: 0.80, out: 3.10, cacheRead: 0.05 },
+  { provider: '*', match: /minimax-m3\.1-flash|minimax-m3-1-flash/i, label: 'MiniMax M3.1 Flash', in: 0.15, out: 0.60, cacheRead: 0.015 },
+  { provider: '*', match: /minimax/i, label: 'MiniMax', in: 0.80, out: 3.10, cacheRead: 0.05 },
+
   // ---- Zhipu GLM ---------------------------------------------------------
-  // bigmodel.cn list price. GLM-5.3 is ¥8 / ¥28; Flash is ¥0.8 / ¥2.8.
+  // bigmodel.cn list price, re-checked 2026-12-08: unchanged. GLM-5.3 is
+  // ¥8 / ¥28 (Z.ai's international list is $1.40 / $4.40 / $0.26 cached, which
+  // is the same schedule at the day's rate); Flash is ¥0.8 / ¥2.8 (a
+  // limited-time 50% promo — ¥0.4 / ¥1.4, cache hit ¥0.115 — is running; the
+  // book keeps the standard list price).
   { provider: '*', match: /glm-5\.3-flash|glm-5-3-flash/i, label: 'GLM-5.3 Flash', in: cny(0.8), out: cny(2.8), cacheRead: cny(0.23) },
   { provider: '*', match: /glm/i, label: 'GLM-5.3', in: cny(8), out: cny(28), cacheRead: cny(2) },
 
   // ---- xAI ---------------------------------------------------------------
-  { provider: '*', match: /grok-4\.7/i, label: 'Grok 4.7', in: 2, out: 10, cacheRead: 0.20 },
+  // docs.x.ai/developers/pricing, re-checked 2026-12-08: Grok 4.7 (effective
+  // 2026-09-21) and 4.6 are $2 in / $6 out, $0.50 cached read. Prompts of
+  // 200K+ tokens bill at 2x; not modelled here.
+  { provider: '*', match: /grok-4\.7/i, label: 'Grok 4.7', in: 2, out: 6, cacheRead: 0.50 },
+  { provider: '*', match: /grok-4\.6/i, label: 'Grok 4.6', in: 2, out: 6, cacheRead: 0.50 },
   { provider: '*', match: /grok.*image|grok-imagine/i, label: 'Grok Imagine', in: 2, out: 10, cacheRead: 0.20 },
   { provider: '*', match: /grok-4-fast/i, label: 'Grok 4 Fast', in: 0.20, out: 0.50, cacheRead: 0.05 },
   { provider: '*', match: /grok-code-fast/i, label: 'Grok Code Fast', in: 0.20, out: 1.50, cacheRead: 0.02 },
-  { provider: '*', match: /grok/i, label: 'Grok', in: 2, out: 10, cacheRead: 0.20 },
+  { provider: '*', match: /grok/i, label: 'Grok', in: 2, out: 6, cacheRead: 0.50 },
 
   // ---- Reseller gateways -------------------------------------------------
   // The `transfer` / `transfer2` gateways relay named upstream models, so the
