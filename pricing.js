@@ -29,11 +29,13 @@
 // gateways, or account pools, where no per-token invoice exists at all — the
 // whole point of this panel is to *estimate* what the same tokens would cost
 // on metered billing. Rates are list prices as published by the vendor on
-// 2026-12-08; DeepSeek's current table took effect 2026-09-10. Google's
-// 3.x Flash introductory rates double on 2027-01-01. Gemini 4 Carbon / Argon
-// introductory rates doubled on 2026-12-01 and the book now carries the
-// post-introductory $4 / $20 / $0.20 row; GPT-5.6 Sol's promotional rate
-// ended 2026-11-30 and the book carries its standard $5 / $30 row.
+// 2026-12-31; DeepSeek's current off-peak table took effect 2026-09-10. Google's
+// 3.6/3.7/3.8 Flash introductory rates end 2026-12-31 and double on 2027-01-01,
+// so the book now carries the standard $1.50 / $7.50 / $0.15 row. Gemini 4
+// Carbon / Argon carry the post-introductory $4 / $20 / $0.20 row; GPT-5.6
+// Sol carries its standard $5 / $30 row. Moonshot Kimi K3.2 Flash and Zhipu
+// GLM-5.4 / Anthropic Claude 5.6 / Google Gemini 4 Helium / DeepSeek V4.1
+// Flash speed tiers are also split out so each route bills at its own list price.
 
 /**
  * Vendors bill weekdays 09:00–12:00 and 14:00–18:00 Beijing time at double the
@@ -54,7 +56,7 @@ export const PEAK_MULTIPLIER = 2
 export const USD_TO_CNY = 7.1
 
 /** The date these rates were last checked against vendor price pages. */
-export const PRICES_AS_OF = '2026-12-08'
+export const PRICES_AS_OF = '2026-12-31'
 
 /**
  * Mark a price as quoted in CNY rather than USD.
@@ -103,13 +105,11 @@ export const RULES = [
 
   // ---- DeepSeek ----------------------------------------------------------
   // Off-peak list prices effective 2026-09-10. Peak is 2x.
-  // Re-checked against api-docs.deepseek.com on 2026-12-08: unchanged
-  // (V4 Pro off-peak $0.66 / $1.98, cache hit $0.022 at the day's rate).
-  //
-  // One account reaches DeepSeek through several provider ids — the official
-  // route plus personal gateways (`deepseek`, `deepseek-account`). A token
-  // costs the same whichever pipe it travelled down, so these rules match on
-  // the model id alone and are deliberately not provider-scoped.
+  // Re-checked 2026-12-31: unchanged (V4 Pro off-peak $0.66 / $1.98, cache hit
+  // $0.022; V4.1 Flash $0.15 / $0.60 / $0.003). Speed-tier relays on
+  // CommandCode (`deepseek-v4.1-flash-fast`, `deepseek-v4.1-flash-ultrafast`,
+  // `deepseek-v4-flash-fast`) carry distinct USD schedules and are matched
+  // before the general `/deepseek/i` catch-all.
   {
     provider: '*',
     match: /v4-pro|v4\.1-pro/i,
@@ -117,6 +117,30 @@ export const RULES = [
     in: cny(4.5),
     out: cny(13.5),
     cacheRead: cny(0.15),
+  },
+  {
+    provider: '*',
+    match: /deepseek.*v4\.1-flash-ultrafast/i,
+    label: 'DeepSeek V4.1 Flash Ultrafast',
+    in: 1.20,
+    out: 4.80,
+    cacheRead: 0.024,
+  },
+  {
+    provider: '*',
+    match: /deepseek.*v4\.1-flash-fast/i,
+    label: 'DeepSeek V4.1 Flash Fast',
+    in: 0.16,
+    out: 0.58,
+    cacheRead: 0.016,
+  },
+  {
+    provider: '*',
+    match: /deepseek.*v4-flash-fast/i,
+    label: 'DeepSeek V4 Flash Fast',
+    in: 0.28,
+    out: 0.56,
+    cacheRead: 0.07,
   },
   {
     provider: '*',
@@ -136,28 +160,73 @@ export const RULES = [
   },
 
   // ---- Alibaba Qwen --------------------------------------------------------
-  // Bailian (Model Studio) domestic list price, checked 2026-12-08:
+  // Bailian (Model Studio) domestic list price, re-checked 2026-12-31:
   // ¥10 in / ¥30 out / ¥0.5 implicit cache hit per 1M tokens; explicit cache
-  // creation ¥12.5 (5m) / ¥20 (1h). The international site publishes the same
-  // schedule as $1.50 / $4.50 / $0.075 ($1.875 5m write). qwen4-max-preview
-  // launched 2026-11-11 and went GA as `qwen4-max` on 2026-11-16 at the same
-  // price, so the rule matches the family, not the exact id.
+  // creation ¥12.5 (5m) / ¥20 (1h). International site publishes $1.50 / $4.50
+  // / $0.075 ($1.875 5m write). Qwen 3.8 / 3.7 / 3.6 tiers from CommandCode
+  // price table (USD).
   {
     provider: '*',
-    match: /qwen4-max/i,
+    match: /qwen-?4-max/i,
     label: 'Qwen4 Max',
     in: cny(10),
     out: cny(30),
     cacheRead: cny(0.5),
     cacheWrite: cny(12.5),
   },
+  {
+    provider: '*',
+    match: /qwen-?3\.8-max-prime/i,
+    label: 'Qwen 3.8 Max Prime',
+    in: 4, out: 12, cacheRead: 0.50, cacheWrite: 5,
+  },
+  {
+    provider: '*',
+    match: /qwen-?3\.8-max/i,
+    label: 'Qwen 3.8 Max',
+    in: 2, out: 6, cacheRead: 0.25, cacheWrite: 2.5,
+  },
+  {
+    provider: '*',
+    match: /qwen-?3\.8-omni-flash|qwen-?3\.8-flash/i,
+    label: 'Qwen 3.8 Flash',
+    in: 0.16, out: 0.47, cacheRead: 0.016,
+  },
+  {
+    provider: '*',
+    match: /qwen-?3\.7-max/i,
+    label: 'Qwen 3.7 Max',
+    in: 2.5, out: 7.5, cacheRead: 0.50, cacheWrite: 3.13,
+  },
+  {
+    provider: '*',
+    match: /qwen-?3\.7-plus/i,
+    label: 'Qwen 3.7 Plus',
+    in: 0.40, out: 1.60, cacheRead: 0.08, cacheWrite: 0.50,
+  },
+  {
+    provider: '*',
+    match: /qwen-?3\.7-flash/i,
+    label: 'Qwen 3.7 Flash',
+    in: 0.03, out: 0.13, cacheRead: 0.006, cacheWrite: 0.038,
+  },
+  {
+    provider: '*',
+    match: /qwen-?3\.6-max/i,
+    label: 'Qwen 3.6 Max',
+    in: 1.30, out: 7.80, cacheRead: 0.26, cacheWrite: 1.63,
+  },
+  {
+    provider: '*',
+    match: /qwen-?3\.6-plus/i,
+    label: 'Qwen 3.6 Plus',
+    in: 0.50, out: 3, cacheRead: 0.10,
+  },
 
   // ---- Anthropic ---------------------------------------------------------
-  // platform.claude.com/docs/en/about-claude/pricing, re-checked 2026-12-08:
-  // unchanged since 2026-11-22. Fable 5.2 added 2026-11-09; the Mythos line
-  // (5.2 / 5.1 / 5) is priced identically to the Fable of the same number and
-  // is listed separately on the vendor page, so it gets its own rows rather
-  // than falling through to the catch-all.
+  // platform.claude.com/docs/en/about-claude/pricing, re-checked 2026-12-31.
+  // Claude Opus 5.6 ($4 / $20 / $0.20 / $5) and Sonnet 5.6 ($2 / $10 / $0.10 /
+  // $2.5) added above the 5.5 rows. Fable 5.2 / Mythos 5.2 unchanged.
   {
     provider: '*',
     match: /mythos-5-2|mythos-5\.2/i,
@@ -187,6 +256,18 @@ export const RULES = [
     match: /fable-5-1|fable-5\.1/i,
     label: 'Claude Fable 5.1',
     in: 10, out: 50, cacheRead: 0.25, cacheWrite: 12.5,
+  },
+  {
+    provider: '*',
+    match: /opus-5-6|opus-5\.6/i,
+    label: 'Claude Opus 5.6',
+    in: 4, out: 20, cacheRead: 0.20, cacheWrite: 5,
+  },
+  {
+    provider: '*',
+    match: /sonnet-5-6|sonnet-5\.6/i,
+    label: 'Claude Sonnet 5.6',
+    in: 2, out: 10, cacheRead: 0.10, cacheWrite: 2.5,
   },
   {
     provider: '*',
@@ -287,19 +368,17 @@ export const RULES = [
   { provider: '*', match: /oss-120b|gpt-oss/i, label: 'GPT-OSS 120B', in: 0.15, out: 0.60, cacheRead: 0.015 },
 
   // ---- Google ------------------------------------------------------------
-  // ai.google.dev/gemini-api/docs/pricing, re-checked 2026-12-08. 3.6/3.7/3.8
-  // Flash carry an introductory rate that doubles on 2027-01-01. Gemini 4
-  // Carbon/Argon's introductory rate ended 2026-11-30: from 2026-12-01 they
-  // are $4 / $20 with $0.20 cached input (batch $2 / $10). Hydrogen is the
-  // Gemini 4 Flash tier (released 2026-11-12); Neon effective 2026-11-18 at
-  // $3 / $15 / $0.15. 3.5 Flash-Lite updated to $0.30/$2.50 per the
-  // official-synced tracker (was $0.25/$1.50). Gemini 4 Live (2026-12-02,
-  // real-time voice) bills $0.75 / $4.50.
+  // ai.google.dev/gemini-api/docs/pricing, re-checked 2026-12-31. 3.6/3.7/3.8
+  // Flash introductory rates end 2026-12-31 and double on 2027-01-01 to
+  // $1.50 / $7.50 / $0.15, which this book now carries. Gemini 4 Helium
+  // (`gemini-helium` / `gemini-4-helium`) matches Hydrogen at $1.50 / $7.50 /
+  // $0.075. Carbon/Argon are $4 / $20 / $0.20; Neon is $3 / $15 / $0.15.
   { provider: '*', match: /gemini-4-neon/i, label: 'Gemini 4 Neon', in: 3, out: 15, cacheRead: 0.15 },
   { provider: '*', match: /gemini-4-carbon|gemini-4-argon/i, label: 'Gemini 4 Carbon/Argon', in: 4, out: 20, cacheRead: 0.20 },
+  { provider: '*', match: /gemini-(?:4-)?helium/i, label: 'Gemini 4 Helium', in: 1.50, out: 7.50, cacheRead: 0.075 },
   { provider: '*', match: /gemini-4-hydrogen/i, label: 'Gemini 4 Hydrogen', in: 1.50, out: 7.50, cacheRead: 0.075 },
   { provider: '*', match: /gemini-4-live/i, label: 'Gemini 4 Live', in: 0.75, out: 4.50, cacheRead: 0.075 },
-  { provider: '*', match: /gemini-3\.8-flash|gemini-3\.7-flash|gemini-3\.6-flash|gemini-3-flash-agent/i, label: 'Gemini 3.x Flash', in: 0.75, out: 3.75, cacheRead: 0.075 },
+  { provider: '*', match: /gemini-3\.8-flash|gemini-3\.7-flash|gemini-3\.6-flash|gemini-3-flash-agent/i, label: 'Gemini 3.x Flash', in: 1.50, out: 7.50, cacheRead: 0.15 },
   { provider: '*', match: /gemini-3\.5-flash-lite/i, label: 'Gemini 3.5 Flash Lite', in: 0.30, out: 2.50, cacheRead: 0.03 },
   { provider: '*', match: /gemini-3\.1-flash-lite/i, label: 'Gemini 3.1 Flash Lite', in: 0.25, out: 1.50, cacheRead: 0.025 },
   { provider: '*', match: /gemini-3\.5-flash/i, label: 'Gemini 3.5 Flash', in: 1.50, out: 9, cacheRead: 0.15 },
@@ -311,45 +390,61 @@ export const RULES = [
   { provider: '*', match: /gemini/i, label: 'Gemini', in: 0.75, out: 3.75, cacheRead: 0.075 },
 
   // ---- Moonshot / Kimi ---------------------------------------------------
-  // platform.kimi.ai/docs/pricing/chat, re-checked 2026-12-08: unchanged.
-  // K3.1 Pro is the newer, cheaper tier ($2/$10, $0.20 cached read); K3 stays
-  // $3/$15.
-  // K3-series cache writes are billed by lifetime (5m/1h); the book keeps
-  // the 1x-input convention for the single cacheWrite field.
+  // platform.kimi.ai/docs/pricing/chat, re-checked 2026-12-31.
+  // K3.2 Flash launched late December 2026 at $0.30 / $1.20 / $0.006 cache hit
+  // ($0.30 5m write). Matched BEFORE `/k3/i` so it is not over-billed at K3's
+  // $3 / $15 rate.
+  { provider: '*', match: /k3\.2-flash|k3-2-flash/i, label: 'Kimi K3.2 Flash', in: 0.30, out: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
+  { provider: '*', match: /k3\.1-pro-highspeed|k3-1-pro-highspeed/i, label: 'Kimi K3.1 Pro Highspeed', in: 4, out: 20, cacheRead: 0.40, cacheWrite: 4 },
   { provider: '*', match: /k3\.1-pro|k3-1-pro/i, label: 'Kimi K3.1 Pro', in: 2, out: 10, cacheRead: 0.20, cacheWrite: 2 },
+  { provider: '*', match: /k2\.7-code-highspeed/i, label: 'Kimi K2.7 Code Highspeed', in: 1.90, out: 8, cacheRead: 0.38 },
+  { provider: '*', match: /k2\.7-code/i, label: 'Kimi K2.7 Code', in: 0.95, out: 4, cacheRead: 0.19 },
+  { provider: '*', match: /k2\.5/i, label: 'Kimi K2.5', in: 0.60, out: 3, cacheRead: 0.10 },
   { provider: '*', match: /k3-256k|kimi-k3|k3/i, label: 'Kimi K3', in: 3, out: 15, cacheRead: 0.30, cacheWrite: 3 },
   { provider: '*', match: /kimi/i, label: 'Kimi', in: 3, out: 15, cacheRead: 0.30, cacheWrite: 3 },
 
   // ---- MiniMax -----------------------------------------------------------
-  // platform.minimax.io/docs/pricing/overview, checked 2026-12-08: M4 is
-  // $0.80 in / $3.10 out / $0.05 cached read on the international pay-as-you-go
-  // API (the China platform lists ¥5 / ¥20 / ¥0.3). M3.1 Flash is the cheap
-  // tier at $0.15 / $0.60. Reached here through the `commandcode` gateway,
-  // which relays `minimax/minimax-m4`; before this row it fell through to the
-  // catch-all and was reported as unpriced.
+  // platform.minimax.io/docs/pricing/overview, re-checked 2026-12-31.
   { provider: '*', match: /minimax-m4|minimax\/m4/i, label: 'MiniMax M4', in: 0.80, out: 3.10, cacheRead: 0.05 },
   { provider: '*', match: /minimax-m3\.1-flash|minimax-m3-1-flash/i, label: 'MiniMax M3.1 Flash', in: 0.15, out: 0.60, cacheRead: 0.015 },
+  { provider: '*', match: /minimax-m2\.5|minimax-m2-5/i, label: 'MiniMax M2.5', in: 0.30, out: 1.20, cacheRead: 0.03 },
   { provider: '*', match: /minimax/i, label: 'MiniMax', in: 0.80, out: 3.10, cacheRead: 0.05 },
 
   // ---- Zhipu GLM ---------------------------------------------------------
-  // bigmodel.cn list price, re-checked 2026-12-08: unchanged. GLM-5.3 is
-  // ¥8 / ¥28 (Z.ai's international list is $1.40 / $4.40 / $0.26 cached, which
-  // is the same schedule at the day's rate); Flash is ¥0.8 / ¥2.8 (a
-  // limited-time 50% promo — ¥0.4 / ¥1.4, cache hit ¥0.115 — is running; the
-  // book keeps the standard list price).
+  // bigmodel.cn list price, re-checked 2026-12-31. GLM-5.4 is ¥8 / ¥28 / ¥2
+  // (Z.ai international $1.40 / $4.40 / $0.26). Matched before GLM-5.3 / GLM
+  // so it gets its own row.
+  { provider: '*', match: /glm-5\.4|glm-5-4/i, label: 'GLM-5.4', in: cny(8), out: cny(28), cacheRead: cny(2) },
+  { provider: '*', match: /glm-5\.3-flashx|glm-5-3-flashx/i, label: 'GLM-5.3 FlashX', in: 0.37, out: 1.25, cacheRead: 0.075 },
   { provider: '*', match: /glm-5\.3-flash|glm-5-3-flash/i, label: 'GLM-5.3 Flash', in: cny(0.8), out: cny(2.8), cacheRead: cny(0.23) },
-  { provider: '*', match: /glm/i, label: 'GLM-5.3', in: cny(8), out: cny(28), cacheRead: cny(2) },
+  { provider: '*', match: /glm-5\.2-fast|glm-5-2-fast/i, label: 'GLM-5.2 Fast', in: 3, out: 10.25, cacheRead: 0.50 },
+  { provider: '*', match: /glm-5\.3|glm-5-3/i, label: 'GLM-5.3', in: cny(8), out: cny(28), cacheRead: cny(2) },
+  { provider: '*', match: /glm-5\.2|glm-5-2|glm-5\.1|glm-5-1/i, label: 'GLM-5.x', in: cny(8), out: cny(28), cacheRead: cny(2) },
+  { provider: '*', match: /glm/i, label: 'GLM', in: cny(8), out: cny(28), cacheRead: cny(2) },
 
   // ---- xAI ---------------------------------------------------------------
-  // docs.x.ai/developers/pricing, re-checked 2026-12-08: Grok 4.7 (effective
-  // 2026-09-21) and 4.6 are $2 in / $6 out, $0.50 cached read. Prompts of
-  // 200K+ tokens bill at 2x; not modelled here.
+  // docs.x.ai/developers/pricing, re-checked 2026-12-31: Grok 4.7 / 4.6 / 4.5
+  // are $2 in / $6 out, $0.50 cached read. Prompts of 200K+ tokens bill at 2x;
+  // not modelled here.
   { provider: '*', match: /grok-4\.7/i, label: 'Grok 4.7', in: 2, out: 6, cacheRead: 0.50 },
   { provider: '*', match: /grok-4\.6/i, label: 'Grok 4.6', in: 2, out: 6, cacheRead: 0.50 },
+  { provider: '*', match: /grok-4\.5/i, label: 'Grok 4.5', in: 2, out: 6, cacheRead: 0.50 },
   { provider: '*', match: /grok.*image|grok-imagine/i, label: 'Grok Imagine', in: 2, out: 10, cacheRead: 0.20 },
   { provider: '*', match: /grok-4-fast/i, label: 'Grok 4 Fast', in: 0.20, out: 0.50, cacheRead: 0.05 },
   { provider: '*', match: /grok-code-fast/i, label: 'Grok Code Fast', in: 0.20, out: 1.50, cacheRead: 0.02 },
   { provider: '*', match: /grok/i, label: 'Grok', in: 2, out: 6, cacheRead: 0.50 },
+
+  // ---- Additional CommandCode vendors ------------------------------------
+  // Synced from `@mars-sea/dsh-commandcode-provider` MODEL_PRICE_ROWS on
+  // 2026-12-31 so traffic on these relays never falls into the catch-all.
+  { provider: '*', match: /mimo-v2\.6-pro-ultraspeed/i, label: 'MiMo V2.6 Pro Ultraspeed', in: 4.35, out: 8.70, cacheRead: 0.036 },
+  { provider: '*', match: /mimo-v2\.6-pro/i, label: 'MiMo V2.6 Pro', in: 0.435, out: 0.87, cacheRead: 0.0036 },
+  { provider: '*', match: /mimo-v2\.6-flash/i, label: 'MiMo V2.6 Flash', in: 0.14, out: 0.28, cacheRead: 0.0028 },
+  { provider: '*', match: /hy4\.1-flash|hy4-flash/i, label: 'Hunyuan 4 Flash', in: 0.07, out: 0.281, cacheRead: 0.003 },
+  { provider: '*', match: /tencent\/hy4|\bhy4(?:-preview)?\b/i, label: 'Hunyuan 4', in: 0.834, out: 2.501, cacheRead: 0.042 },
+  { provider: '*', match: /step-5/i, label: 'Step 5', in: 1, out: 2.70, cacheRead: 0.10 },
+  { provider: '*', match: /step-3\.7-flash/i, label: 'Step 3.7 Flash', in: 0.20, out: 1.15, cacheRead: 0.04 },
+  { provider: '*', match: /step-3\.5-flash/i, label: 'Step 3.5 Flash', in: 0.09, out: 0.30, cacheRead: 0.02 },
 
   // ---- Reseller gateways -------------------------------------------------
   // The `transfer` / `transfer2` gateways relay named upstream models, so the
@@ -386,12 +481,17 @@ function resolveRule(rule, usdToCny) {
   const rate = typeof usdToCny === 'number' && Number.isFinite(usdToCny) && usdToCny > 0
     ? usdToCny
     : USD_TO_CNY
-  const resolved = Object.assign({}, rule)
+  const resolved = Object.assign({}, rule, { quotedInCny: true })
   for (const field of PRICE_FIELDS) {
     const value = resolved[field]
     if (value !== undefined && typeof value !== 'number') resolved[field] = value.cny / rate
   }
   return resolved
+}
+
+/** Whether a provider/model pair is quoted natively in CNY. */
+export function isCnyPriced(provider, model) {
+  return Boolean(rateFor(provider, model).quotedInCny)
 }
 
 /**

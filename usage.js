@@ -48,7 +48,7 @@ import zlib from 'node:zlib'
 import os from 'node:os'
 import path from 'node:path'
 
-import { bucketKey, rowKey } from './pricing.js'
+import { rowKey } from './pricing.js'
 
 /** zstd frame magic, little-endian. One log file is many frames back to back. */
 const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
@@ -56,8 +56,9 @@ const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
 /** Session ids are uuids, and the log directory is named after one. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Some directories prefix the uuid; the prefix carries no meaning. */
+/** Some directories prefix the uuid; `background-` stays distinct. */
 const SESSION_PREFIX = /^session-/
+const BACKGROUND_PREFIX = /^background-/
 
 /**
  * Log revisions are `session.jsonl.zstd` (the oldest, unversioned form) and
@@ -70,8 +71,12 @@ const LOG_REVISION = /^session(?:\.v(\d+))?\.jsonl\.zstd$/
  * changes, so an index written by an older build is discarded instead of being
  * misread. v3 is the first version that sees `session-` prefixed directories.
  * v4 adds the per-hour buckets (`hours`) behind the hourly chart.
+ * v5 stores raw `provider/model` route buckets instead of pre-baked vendor
+ * labels so price-book updates take effect retroactively without stale labels,
+ * and adds multi-profile (`profile-data/<profile>/sessions`) plus
+ * `background-<uuid>` session directories.
  */
-export const INDEX_VERSION = 4
+export const INDEX_VERSION = 5
 
 /** One local day, for bucketing. */
 export const DAY_MS = 86400000
@@ -184,7 +189,7 @@ export function todayStart() {
   return d.getTime()
 }
 
-/** A fresh token bucket. */
+/** A fresh token bucket for one report row (grouped by display label). */
 export function emptyBucket(label) {
   return {
     label,
@@ -196,6 +201,29 @@ export function emptyBucket(label) {
     calls: 0,
     routes: [],
   }
+}
+
+/** A fresh token bucket for one raw `provider/model` route in the index. */
+export function emptyRouteBucket() {
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    reasoning: 0,
+    calls: 0,
+  }
+}
+
+/**
+ * Split a `provider/model` route key on the first slash.
+ * Model ids may themselves contain slashes (e.g. `commandcode/moonshotai/Kimi-K3.2-Flash`).
+ */
+export function splitRoute(route) {
+  const text = typeof route === 'string' ? route : ''
+  const split = text.indexOf('/')
+  if (split < 0) return { provider: text, model: text }
+  return { provider: text.slice(0, split), model: text.slice(split + 1) }
 }
 
 /**
@@ -262,17 +290,17 @@ function modelOf(event) {
 }
 
 /**
- * Fold one decoded session log into `days × models` buckets.
+ * Fold one decoded session log into `days × routes` buckets.
  *
  * Events are read in the order the log stored them, which is the order they
  * happened, so a `request/header` always precedes the messages it governs.
- * That pairing is the whole trick: without it the log knows how many tokens
- * were spent but not which model spent them.
+ * Buckets are keyed by raw `provider/model` route so price-book updates apply
+ * retroactively when shaping reports.
  *
  * @param text - decoded log text.
- * @param into - accumulator: Map<dayKey, Map<label, bucket>>.
+ * @param into - accumulator: Map<dayKey, Map<route, bucket>>.
  * @param hoursInto - optional accumulator for the hourly chart:
- *   Map<dayKey, Map<hour 0–23, Map<label, bucket>>>. The hour is the local
+ *   Map<dayKey, Map<hour 0–23, Map<route, bucket>>>. The hour is the local
  *   clock hour of the message, so it lines up with the day key.
  * @returns counts of attributed and header-less messages, for diagnostics.
  */
@@ -306,9 +334,6 @@ export function foldSessionText(text, into, hoursInto) {
     if (current === null) orphan += 1
     else attributed += 1
 
-    // Group by vendor model rather than by gateway: the same model reached
-    // through two pipes is one line of spend, not two.
-    const label = bucketKey(owner.provider, owner.model)
     const route = rowKey(owner.provider, owner.model)
     const day = dayKey(time)
 
@@ -317,12 +342,12 @@ export function foldSessionText(text, into, hoursInto) {
       byDay = new Map()
       into.set(day, byDay)
     }
-    let bucket = byDay.get(label)
+    let bucket = byDay.get(route)
     if (bucket === undefined) {
-      bucket = emptyBucket(label)
-      byDay.set(label, bucket)
+      bucket = emptyRouteBucket()
+      byDay.set(route, bucket)
     }
-    addUsage(bucket, route, usage)
+    addRouteUsage(bucket, usage)
 
     if (hoursInto !== undefined && hoursInto !== null) {
       const hour = new Date(time).getHours()
@@ -331,26 +356,25 @@ export function foldSessionText(text, into, hoursInto) {
         hoursOfDay = new Map()
         hoursInto.set(day, hoursOfDay)
       }
-      let byLabel = hoursOfDay.get(hour)
-      if (byLabel === undefined) {
-        byLabel = new Map()
-        hoursOfDay.set(hour, byLabel)
+      let byRoute = hoursOfDay.get(hour)
+      if (byRoute === undefined) {
+        byRoute = new Map()
+        hoursOfDay.set(hour, byRoute)
       }
-      let hourBucket = byLabel.get(label)
+      let hourBucket = byRoute.get(route)
       if (hourBucket === undefined) {
-        hourBucket = emptyBucket(label)
-        byLabel.set(label, hourBucket)
+        hourBucket = emptyRouteBucket()
+        byRoute.set(route, hourBucket)
       }
-      addUsage(hourBucket, route, usage)
+      addRouteUsage(hourBucket, usage)
     }
   }
 
   return { attributed, orphan }
 }
 
-/** Add one message's usage to a bucket. */
-function addUsage(bucket, route, usage) {
-  if (!bucket.routes.includes(route)) bucket.routes.push(route)
+/** Add one message's usage to a raw route bucket. */
+function addRouteUsage(bucket, usage) {
   bucket.input += numberOr(usage.inputTokens)
   bucket.output += numberOr(usage.outputTokens)
   bucket.cacheRead += numberOr(usage.cacheReadTokens)
@@ -364,23 +388,26 @@ function numberOr(value) {
 }
 
 /**
- * Find the newest log of every session under `<home>/sessions`.
- *
- * The layout is `sessions/<bucket>/<session>/session[.v<N>].jsonl.zstd`. The
- * bucket name encodes the workspace path and is not derivable without
- * duplicating the harness's own key derivation, so the tree is walked instead.
- *
- * A session directory may hold several revisions; only the highest is
- * returned, for the reason given in the file header. Session ids are
- * normalised to a bare lowercase uuid so that `<uuid>` and `session-<uuid>`
- * cannot produce two entries for one session.
- *
- * @param home - resolved dsh home directory.
- * @returns Map<sessionId, {path, size, mtimeMs, revision}>.
+ * Normalise a session directory name to a stable index id.
+ * `<uuid>` and `session-<uuid>` share the bare lowercase uuid;
+ * `background-<uuid>` keeps a `background:` prefix so it cannot collide with
+ * a foreground session. Returns null for non-session directory names.
  */
-export async function scanSessionFiles(home) {
+function normaliseSessionDirName(name) {
+  if (BACKGROUND_PREFIX.test(name)) {
+    const id = name.replace(BACKGROUND_PREFIX, '').toLowerCase()
+    return UUID.test(id) ? 'background:' + id : null
+  }
+  const id = name.replace(SESSION_PREFIX, '').toLowerCase()
+  return UUID.test(id) ? id : null
+}
+
+/**
+ * Walk one `sessions/<bucket>/<session>/session[.v<N>].jsonl.zstd` tree and
+ * return the newest log revision for each discovered session.
+ */
+async function scanSessionsRoot(root, keyPrefix, kind) {
   const found = new Map()
-  const root = path.join(home, 'sessions')
 
   let buckets
   try {
@@ -400,8 +427,9 @@ export async function scanSessionFiles(home) {
     }
     for (const session of sessions) {
       if (!session.isDirectory()) continue
-      const id = session.name.replace(SESSION_PREFIX, '').toLowerCase()
-      if (!UUID.test(id)) continue
+      const bareId = normaliseSessionDirName(session.name)
+      if (bareId === null) continue
+      const id = keyPrefix + bareId
 
       const sessionDir = path.join(bucketDir, session.name)
       let files
@@ -430,6 +458,7 @@ export async function scanSessionFiles(home) {
           size: stat.size,
           mtimeMs: stat.mtimeMs,
           revision: best.revision,
+          kind,
         }
         // A uuid belongs to exactly one workspace bucket, so a collision means
         // something unexpected; keeping the newer log is the safe resolution.
@@ -441,6 +470,41 @@ export async function scanSessionFiles(home) {
         // A log that vanished mid-scan simply is not indexed.
       }
     }
+  }
+  return found
+}
+
+/**
+ * Find the newest log of every session under `<home>/sessions`.
+ * @param home - resolved dsh home directory.
+ * @returns Map<sessionId, {path, size, mtimeMs, revision, kind}>.
+ */
+export async function scanSessionFiles(home) {
+  return scanSessionsRoot(path.join(home, 'sessions'), '', 'dsh')
+}
+
+/**
+ * Find the newest log of every session stored under isolated profile data
+ * directories (`<home>/profile-data/<profile>/sessions`). Keys are prefixed
+ * with `profile:<name>:` so they never collide with `<home>/sessions`.
+ *
+ * @param home - resolved dsh home directory.
+ * @returns Map<string, {path, size, mtimeMs, revision, kind}>.
+ */
+export async function scanProfileSessionFiles(home) {
+  const found = new Map()
+  const root = path.join(home, 'profile-data')
+  let profiles
+  try {
+    profiles = await fs.readdir(root, { withFileTypes: true })
+  } catch {
+    return found
+  }
+  for (const profile of profiles) {
+    if (!profile.isDirectory() || profile.name.startsWith('.')) continue
+    const sessionsDir = path.join(root, profile.name, 'sessions')
+    const scanned = await scanSessionsRoot(sessionsDir, 'profile:' + profile.name + ':', 'profile')
+    for (const [id, entry] of scanned) found.set(id, entry)
   }
   return found
 }
@@ -483,11 +547,11 @@ export async function scanAgoraSessionFiles(home) {
 }
 
 /**
- * Fold one saved Agora Council session JSON into the same `days × models`
- * and `days × hours × models` buckets used by DSH conversation logs.
+ * Fold one saved Agora Council session JSON into the same `days × routes`
+ * and `days × hours × routes` buckets used by DSH conversation logs.
  *
  * @param text - raw UTF-8 JSON content of one agora session file.
- * @param into - accumulator: Map<dayKey, Map<label, bucket>>.
+ * @param into - accumulator: Map<dayKey, Map<route, bucket>>.
  * @param hoursInto - optional hourly accumulator.
  * @returns `{ attributed, orphan }` counts for diagnostics.
  */
@@ -516,7 +580,6 @@ export function foldAgoraSessionJson(text, into, hoursInto) {
       cacheWriteTokens: numberOr(call.cacheWrite),
       reasoningTokens: numberOr(call.reasoning),
     }
-    const label = bucketKey(provider, model)
     const route = rowKey(provider, model)
     const day = dayKey(time)
 
@@ -525,12 +588,12 @@ export function foldAgoraSessionJson(text, into, hoursInto) {
       byDay = new Map()
       into.set(day, byDay)
     }
-    let bucket = byDay.get(label)
+    let bucket = byDay.get(route)
     if (bucket === undefined) {
-      bucket = emptyBucket(label)
-      byDay.set(label, bucket)
+      bucket = emptyRouteBucket()
+      byDay.set(route, bucket)
     }
-    addUsage(bucket, route, usage)
+    addRouteUsage(bucket, usage)
 
     if (hoursInto !== undefined && hoursInto !== null) {
       const hour = new Date(time).getHours()
@@ -539,17 +602,17 @@ export function foldAgoraSessionJson(text, into, hoursInto) {
         hoursOfDay = new Map()
         hoursInto.set(day, hoursOfDay)
       }
-      let byLabel = hoursOfDay.get(hour)
-      if (byLabel === undefined) {
-        byLabel = new Map()
-        hoursOfDay.set(hour, byLabel)
+      let byRoute = hoursOfDay.get(hour)
+      if (byRoute === undefined) {
+        byRoute = new Map()
+        hoursOfDay.set(hour, byRoute)
       }
-      let hourBucket = byLabel.get(label)
+      let hourBucket = byRoute.get(route)
       if (hourBucket === undefined) {
-        hourBucket = emptyBucket(label)
-        byLabel.set(label, hourBucket)
+        hourBucket = emptyRouteBucket()
+        byRoute.set(route, hourBucket)
       }
-      addUsage(hourBucket, route, usage)
+      addRouteUsage(hourBucket, usage)
     }
     attributed += 1
   }

@@ -20,8 +20,12 @@ import {
   decodeLog,
   dshHome,
   emptyBucket,
+  foldAgoraSessionJson,
   foldSessionText,
+  scanAgoraSessionFiles,
+  scanProfileSessionFiles,
   scanSessionFiles,
+  splitRoute,
   todayStart,
   totalOf,
   windowStart,
@@ -44,10 +48,15 @@ console.log('')
 
 const scanStarted = Date.now()
 const files = await scanSessionFiles(home)
-console.log(`scan: ${files.size} sessions in ${Date.now() - scanStarted} ms`)
+const profileFiles = await scanProfileSessionFiles(home)
+const agoraFiles = await scanAgoraSessionFiles(home)
+console.log(`scan: ${files.size} main + ${profileFiles.size} profile + ${agoraFiles.size} agora sessions in ${Date.now() - scanStarted} ms`)
 
 const revisions = new Map()
 for (const info of files.values()) {
+  revisions.set(info.revision, (revisions.get(info.revision) ?? 0) + 1)
+}
+for (const info of profileFiles.values()) {
   revisions.set(info.revision, (revisions.get(info.revision) ?? 0) + 1)
 }
 console.log('  revisions kept: '
@@ -61,7 +70,7 @@ const byDay = new Map()
 let attributed = 0
 let orphan = 0
 let failed = 0
-for (const info of files.values()) {
+for (const info of [...files.values(), ...profileFiles.values()]) {
   let text
   try {
     text = decodeLog(await fs.readFile(info.path))
@@ -70,6 +79,18 @@ for (const info of files.values()) {
     continue
   }
   const result = foldSessionText(text, byDay)
+  attributed += result.attributed
+  orphan += result.orphan
+}
+for (const info of agoraFiles.values()) {
+  let text
+  try {
+    text = await fs.readFile(info.path, 'utf8')
+  } catch {
+    failed += 1
+    continue
+  }
+  const result = foldAgoraSessionJson(text, byDay)
   attributed += result.attributed
   orphan += result.orphan
 }
@@ -92,24 +113,37 @@ for (let offset = 0; offset < DAYS; offset += 1) {
   const buckets = byDay.get(key)
   if (buckets === undefined) continue
 
-  const models = []
+  const dayByLabel = new Map()
   let dayCost = 0
   let dayTokens = 0
   let dayCalls = 0
 
-  for (const [label, bucket] of buckets) {
-    const sample = bucket.routes[0] ?? ''
-    const split = sample.indexOf('/')
-    const rate = rateFor(split < 0 ? sample : sample.slice(0, split),
-      split < 0 ? sample : sample.slice(split + 1))
-    if (rate.unpriced === true) unpriced.add(label)
+  for (const [route, bucket] of buckets) {
+    const { provider, model } = splitRoute(route)
+    const rate = rateFor(provider, model)
+    const label = rate.label
+    if (rate.unpriced === true) unpriced.add(route)
     const cost = costOf(rate, bucket)
     const total = totalOf(bucket)
-    models.push({ label, ...bucket, cost, total })
+
+    let dayRow = dayByLabel.get(label)
+    if (dayRow === undefined) {
+      dayRow = { ...emptyBucket(label), cost: 0, total: 0 }
+      dayByLabel.set(label, dayRow)
+    }
+    dayRow.input += bucket.input
+    dayRow.output += bucket.output
+    dayRow.cacheRead += bucket.cacheRead
+    dayRow.cacheWrite += bucket.cacheWrite
+    dayRow.reasoning += bucket.reasoning
+    dayRow.calls += bucket.calls
+    dayRow.cost += cost
+    dayRow.total += total
+    if (!dayRow.routes.includes(route)) dayRow.routes.push(route)
 
     let rollup = modelTotals.get(label)
     if (rollup === undefined) {
-      rollup = { label, ...emptyBucket(label), cost: 0, total: 0 }
+      rollup = { ...emptyBucket(label), cost: 0, total: 0 }
       modelTotals.set(label, rollup)
     }
     rollup.input += bucket.input
@@ -120,13 +154,14 @@ for (let offset = 0; offset < DAYS; offset += 1) {
     rollup.calls += bucket.calls
     rollup.cost += cost
     rollup.total += total
+    if (!rollup.routes.includes(route)) rollup.routes.push(route)
 
     dayCost += cost
     dayTokens += total
     dayCalls += bucket.calls
   }
 
-  models.sort((a, b) => b.cost - a.cost)
+  const models = [...dayByLabel.values()].sort((a, b) => b.cost - a.cost)
   rows.push({ date: key, models, cost: dayCost, tokens: dayTokens, calls: dayCalls })
   grandCost += dayCost
   grandTokens += dayTokens

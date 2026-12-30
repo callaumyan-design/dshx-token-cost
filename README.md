@@ -7,10 +7,10 @@
 
 设置 → **用量与费用**。
 
-> v2.0.0 把原来的「账户余额」插件（`dshx-usage-panel`）合并了进来，并重写了取数层。
-> 旧版用 harness 的 `sessionQuery` 服务读日志，每次调用都要重放校验整份日志（约 0.2 s/会话），
-> 250 个会话要 50–90 秒，页面一直卡在「读取中」。现在直接解 zstd 读日志 + 持久化索引，
-> 冷启动约 2.5 秒，之后每次刷新在毫秒级。
+> v2.2.0 把索引升级为按原始 `provider/model` 路由存储（`INDEX_VERSION` = 5），
+> 更新价目表后无需担心旧索引里凝固了旧模型标签；同时补齐多 profile
+>（`~/.dsh/profile-data/*/sessions`）与 `background-<uuid>` 后台会话扫描，
+> 并同步截至 `2026-12-31` 的各厂商最新牌价。
 
 ## 它回答什么
 
@@ -39,8 +39,8 @@
 所以一天的各小时之和恰好等于当天的费用（端点测试断言了这一点）。
 视图选择也记在 `dshx-token-cost/prefs` 里。
 
-索引里每个会话多存了一份 `hours`（`INDEX_VERSION` 升到 4），升级后第一次启动会整体重建一次索引（约数秒）。
-端点返回新增 `usage.hours`（只含有调用的小时，旧→新）与 `usage.hoursAvailable`。
+索引里每个会话存的是原始 `provider/model` 路由桶与 `hours`（`INDEX_VERSION` 升到 5），升级后第一次启动会整体重建一次索引（约数秒）。
+端点返回新增 `usage.hours`（只含有调用的小时，旧→新）、`usage.hoursAvailable` 与 `usage.meta.version` / `profileSessionsOnDisk`。
 
 区间可选 **当月 / 当天 / 7 / 14 / 30 / 90 天**，或点「自定义」用两个日期选择器指定任意起止日期
 （最长 365 天）。货币可切 ¥ / $，单独一行。
@@ -100,11 +100,11 @@ host 本来就接受 `from`/`to`，所以它发的是 `from=<1 号>&to=<月末>`
 口径说明：
 
 - **DeepSeek 统一按空闲时段价计**。它的高峰时段（工作日 09:00–12:00、14:00–18:00）是空闲价的 2 倍，插件不区分时段，所以对白天使用的估算是**偏低**的。
-- **Gemini 3.6 / 3.7 / 3.8 Flash 用当前 introductory 价**，官方计划 2027-01-01 翻倍。
+- **Gemini 3.6 / 3.7 / 3.8 Flash 的 introductory 价于 2026-12-31 到期**，自 2027-01-01 起翻倍，价目表已按标准价 $1.50 / $7.50（缓存读 $0.15）计。
 - **Gemini 4 Carbon / Argon 的 introductory 价已于 2026-12-01 到期**，价目表按到期后的 $4 / $20（缓存读 $0.20）计。
 - **GPT-5.6 Sol 的促销价已于 2026-11-30 结束**，价目表按标准价 $5 / $30（缓存读 $0.50、缓存写 $6.25）计。
 - **同一模型走多条路由合并成一行**。你的配置里有 `transfer2`、`ki`、`grok-tran` 等自建网关，同一个 Claude Opus 5 可能从好几个 provider id 进来——它们是同一个产品，token 单价一样，所以合并统计；行尾的「N 条路由」标出实际经过了几条。
-- 价目表核对于 `2026-12-08`，卡片底部会显示这个日期。
+- 价目表核对于 `2026-12-31`，卡片底部会显示这个日期。
 
 ## 汇率
 
@@ -132,7 +132,7 @@ host 本来就接受 `from`/`to`，所以它发的是 `from=<1 号>&to=<月末>`
 
 ## token 是怎么统计的
 
-读会话日志（`~/.dsh/sessions`），不碰任何凭据。每条模型调用在日志里留有两种事件：
+读主会话日志（`~/.dsh/sessions`）、各独立配置会话（`~/.dsh/profile-data/*/sessions`）以及枢机议事记录（`~/.dsh/dshx-agora-council/sessions/*.json`），不碰任何凭据。每条模型调用在日志里留有两种事件：
 
 ```
 request/header     带 data.header.config.{provider, model}
@@ -146,7 +146,7 @@ assistant/message  带 data.usage.{inputTokens, outputTokens, cacheReadTokens, c
 
 `usage.js` 的文件头记了详细原因，这里只说结论：
 
-- **会话目录有两种命名**：`<uuid>` 和 `session-<uuid>`。只认裸 uuid 会静默丢掉 88 个会话。
+- **会话目录有三种命名**：`<uuid>`、`session-<uuid>` 和 `background-<uuid>`。只认裸 uuid 会静默丢掉 `session-` 和后台会话。
 - **一个会话目录可能同时存在多份日志修订**：`session.jsonl.zstd`（最老的无版本形式）、
   `session.v3.jsonl.zstd`、`session.v4.jsonl.zstd`。harness 迁移格式时会重写日志，
   旧文件**不是**新文件的字节前缀（`seq` 被重新编号、header 多出字段），

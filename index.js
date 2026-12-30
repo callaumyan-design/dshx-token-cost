@@ -22,6 +22,7 @@
 // first time the settings page is opened the numbers are already there. A
 // refresh re-stats the corpus and decodes only logs that changed.
 
+import { readFileSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
 
 import {
@@ -41,9 +42,11 @@ import {
   pruneIndex,
   readIndex,
   scanAgoraSessionFiles,
+  scanProfileSessionFiles,
   scanSessionFiles,
   serializeDays,
   serializeHours,
+  splitRoute,
   todayStart,
   totalOf,
   writeIndex,
@@ -63,6 +66,16 @@ import {
 
 /** Stable Cordis plugin name. */
 export const name = 'dshx-token-cost'
+
+const PLUGIN_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+    if (typeof pkg?.version === 'string' && pkg.version.length > 0) return pkg.version
+  } catch {
+    // Fall through to the current release version string.
+  }
+  return '2.2.0'
+})()
 
 /** The webserver carrier must exist before routes can be registered. */
 export const inject = ['webServer']
@@ -121,6 +134,8 @@ async function buildIndex() {
 
   const index = await readIndex(file)
   const files = await scanSessionFiles(home)
+  const profileFiles = await scanProfileSessionFiles(home)
+  for (const [id, info] of profileFiles) files.set(id, info)
   const agoraFiles = await scanAgoraSessionFiles(home)
   for (const [id, info] of agoraFiles) files.set(id, info)
 
@@ -182,6 +197,7 @@ async function buildIndex() {
     index,
     stats: {
       sessionsOnDisk: files.size,
+      profileSessionsOnDisk: profileFiles.size,
       agoraSessionsOnDisk: agoraFiles.size,
       sessionsIndexed: Object.keys(index.sessions).length,
       decoded,
@@ -220,45 +236,52 @@ function ensureIndex(force) {
 // the report
 // ---------------------------------------------------------------------------
 
-/** Merge a bucket into a target bucket in place. */
-function mergeBucket(target, source) {
-  target.input += source.input
-  target.output += source.output
-  target.cacheRead += source.cacheRead
-  target.cacheWrite += source.cacheWrite
-  target.reasoning += source.reasoning
-  target.calls += source.calls
-  for (const route of source.routes ?? []) {
-    if (!target.routes.includes(route)) target.routes.push(route)
+/**
+ * Price one raw `provider/model` route bucket against the current price book
+ * and fold it into a label-keyed map. Each route is priced individually so
+ * price-book updates take effect retroactively and mixed routes under one label
+ * still sum accurately.
+ */
+function accumulateRoute(map, route, rawBucket, usdToCny, unpricedSet) {
+  const { provider, model } = splitRoute(route)
+  const rate = rateFor(provider, model, usdToCny)
+  const label = rate.label
+  const cost = costOf(rate, rawBucket)
+  if (rate.unpriced === true && unpricedSet !== undefined && unpricedSet !== null) {
+    unpricedSet.add(route)
   }
+
+  let acc = map.get(label)
+  if (acc === undefined) {
+    acc = Object.assign(emptyBucket(label), { cost: 0, priced: true })
+    map.set(label, acc)
+  }
+  acc.input += rawBucket.input
+  acc.output += rawBucket.output
+  acc.cacheRead += rawBucket.cacheRead
+  acc.cacheWrite += rawBucket.cacheWrite
+  acc.reasoning += rawBucket.reasoning
+  acc.calls += rawBucket.calls
+  acc.cost += cost
+  acc.priced = acc.priced && rate.unpriced !== true
+  if (!acc.routes.includes(route)) acc.routes.push(route)
+  return cost
 }
 
-/**
- * Price a bucket and shape it into a report row.
- *
- * The bucket is keyed by vendor label, and every route under that label prices
- * the same, so the first route is representative. The route string is
- * `provider/model` and model ids may themselves contain slashes, so the split
- * is on the first slash only.
- */
-function toRow(label, bucket, usdToCny) {
-  const sample = bucket.routes.length > 0 ? bucket.routes[0] : ''
-  const split = sample.indexOf('/')
-  const provider = split < 0 ? sample : sample.slice(0, split)
-  const model = split < 0 ? sample : sample.slice(split + 1)
-  const rate = rateFor(provider, model, usdToCny)
+/** Shape one label accumulator into a report row. */
+function toRow(acc) {
   return {
-    label,
-    input: bucket.input,
-    output: bucket.output,
-    cacheRead: bucket.cacheRead,
-    cacheWrite: bucket.cacheWrite,
-    reasoning: bucket.reasoning,
-    total: totalOf(bucket),
-    calls: bucket.calls,
-    cost: costOf(rate, bucket),
-    routes: [...bucket.routes].sort(),
-    priced: rate.unpriced !== true,
+    label: acc.label,
+    input: acc.input,
+    output: acc.output,
+    cacheRead: acc.cacheRead,
+    cacheWrite: acc.cacheWrite,
+    reasoning: acc.reasoning,
+    total: totalOf(acc),
+    calls: acc.calls,
+    cost: acc.cost,
+    routes: [...acc.routes].sort(),
+    priced: acc.priced,
   }
 }
 
@@ -341,13 +364,8 @@ function shapeHours(index, fromDay, toDay, exchange) {
           byLabel = new Map()
           cells.set(key, byLabel)
         }
-        for (const [label, bucket] of Object.entries(buckets)) {
-          let target = byLabel.get(label)
-          if (target === undefined) {
-            target = emptyBucket(label)
-            byLabel.set(label, target)
-          }
-          mergeBucket(target, bucket)
+        for (const [route, bucket] of Object.entries(buckets)) {
+          accumulateRoute(byLabel, route, bucket, exchange.value)
         }
       }
     }
@@ -355,8 +373,8 @@ function shapeHours(index, fromDay, toDay, exchange) {
 
   const rows = []
   for (const key of [...cells.keys()].sort()) {
-    const models = [...cells.get(key).entries()]
-      .map(([label, b]) => toRow(label, b, exchange.value))
+    const models = [...cells.get(key).values()]
+      .map(toRow)
       .sort((a, b) => b.cost - a.cost)
     const sum = (field) => models.reduce((s, m) => s + m[field], 0)
     rows.push({
@@ -405,21 +423,10 @@ function shapeReport(index, stats, window, exchange) {
         dayBuckets = new Map()
         byDay.set(day, dayBuckets)
       }
-      for (const [label, bucket] of Object.entries(buckets)) {
-        for (const route of bucket.routes ?? []) routes.add(route)
-        let dayBucket = dayBuckets.get(label)
-        if (dayBucket === undefined) {
-          dayBucket = emptyBucket(label)
-          dayBuckets.set(label, dayBucket)
-        }
-        mergeBucket(dayBucket, bucket)
-
-        let rollup = modelTotals.get(label)
-        if (rollup === undefined) {
-          rollup = emptyBucket(label)
-          modelTotals.set(label, rollup)
-        }
-        mergeBucket(rollup, bucket)
+      for (const [route, bucket] of Object.entries(buckets)) {
+        routes.add(route)
+        accumulateRoute(dayBuckets, route, bucket, exchange.value, unpriced)
+        accumulateRoute(modelTotals, route, bucket, exchange.value, unpriced)
 
         total.input += bucket.input
         total.output += bucket.output
@@ -435,11 +442,7 @@ function shapeReport(index, stats, window, exchange) {
   for (const key of keys) {
     const buckets = byDay.get(key)
     if (buckets === undefined) continue
-    const models = [...buckets.entries()].map(([label, b]) => {
-      const row = toRow(label, b, exchange.value)
-      if (row.priced !== true) unpriced.add(label)
-      return row
-    }).sort((a, b) => b.cost - a.cost)
+    const models = [...buckets.values()].map(toRow).sort((a, b) => b.cost - a.cost)
     dayRows.push({
       date: key,
       models,
@@ -454,11 +457,7 @@ function shapeReport(index, stats, window, exchange) {
     })
   }
 
-  const models = [...modelTotals.entries()].map(([label, b]) => {
-    const row = toRow(label, b, exchange.value)
-    if (row.priced !== true) unpriced.add(label)
-    return row
-  }).sort((a, b) => b.cost - a.cost)
+  const models = [...modelTotals.values()].map(toRow).sort((a, b) => b.cost - a.cost)
 
   return {
     ...shapeHours(index, fromDay, toDay, exchange),
@@ -477,6 +476,7 @@ function shapeReport(index, stats, window, exchange) {
     models,
     total: { ...total, total: totalOf(total), cost: models.reduce((s, m) => s + m.cost, 0) },
     meta: {
+      version: PLUGIN_VERSION,
       pricesAsOf: PRICES_AS_OF,
       usdToCny: exchange.value,
       rateSource: exchange.source,
@@ -488,9 +488,10 @@ function shapeReport(index, stats, window, exchange) {
       // own copy of the number.
       maxDays: MAX_DAYS,
       retentionDays: INDEX_KEEP_DAYS,
-      unpricedModels: [...unpriced],
+      unpricedModels: [...unpriced].sort(),
       routeCount: routes.size,
       sessionsOnDisk: stats.sessionsOnDisk,
+      profileSessionsOnDisk: stats.profileSessionsOnDisk ?? 0,
       agoraSessionsOnDisk: stats.agoraSessionsOnDisk ?? 0,
       sessionsIndexed: stats.sessionsIndexed,
       decoded: stats.decoded,

@@ -17,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { name, inject, apply } from './index.js'
+import { isCnyPriced, rateFor } from './pricing.js'
 import {
   FALLBACK_RATE,
   RATE_SOURCES,
@@ -38,6 +39,7 @@ import {
   indexPath,
   readIndex,
   scanAgoraSessionFiles,
+  scanProfileSessionFiles,
   scanSessionFiles,
   todayStart,
   totalOf,
@@ -184,10 +186,11 @@ function check(label, condition, detail) {
 async function independentTotal(days) {
   const home = dshHome()
   const files = await scanSessionFiles(home)
+  const profileFiles = await scanProfileSessionFiles(home)
   const agoraFiles = await scanAgoraSessionFiles(home)
   const sinceDay = dayKey(windowStart(days))
   const byDay = new Map()
-  for (const info of files.values()) {
+  for (const info of [...files.values(), ...profileFiles.values()]) {
     let text
     try {
       text = decodeLog(await fs.readFile(info.path))
@@ -214,7 +217,7 @@ async function independentTotal(days) {
       calls += bucket.calls
     }
   }
-  return { sessions: files.size + agoraFiles.size, tokens, calls }
+  return { sessions: files.size + profileFiles.size + agoraFiles.size, tokens, calls }
 }
 
 console.log('--- GET /report?days=30 ---')
@@ -375,16 +378,58 @@ check('publishes the fallback it would use', Math.abs(rateMeta.rateFallback - 7.
 check('did not fall through to the second source', spawnCountFor('frankfurter') === 0,
   spawnCountFor('frankfurter') + ' frankfurter call(s)')
 
-// The price book quotes DeepSeek in yuan, so a row's dollar rate has to move
-// with the exchange rate for the yuan figure to stay at the published ¥4.5.
-const deepseek = usage.models.find((m) => m.label === 'DeepSeek V4 Pro')
-if (deepseek === undefined) {
-  check('found a yuan-quoted model to check', false, 'DeepSeek V4 Pro not in the window')
+// The price book quotes DeepSeek, Qwen, and GLM in yuan, so a row's dollar rate
+// has to move with the exchange rate for the yuan figure to stay at list price.
+const cnyModel = usage.models.find((m) => m.routes.some((r) => {
+  const i = r.indexOf('/')
+  return isCnyPriced(i < 0 ? r : r.slice(0, i), i < 0 ? r : r.slice(i + 1))
+}))
+if (cnyModel === undefined) {
+  check('found a yuan-quoted model to check', false, 'no CNY-quoted model in the window')
 } else {
-  const impliedCny = deepseek.cost / deepseek.total * 1e6 * rateMeta.usdToCny
+  const impliedCny = cnyModel.cost / cnyModel.total * 1e6 * rateMeta.usdToCny
   check('a yuan-quoted model still prices at its published yuan rate',
-    deepseek.total > 0 && Number.isFinite(impliedCny), 'implied ¥' + impliedCny.toFixed(4))
+    cnyModel.total > 0 && Number.isFinite(impliedCny),
+    `${cnyModel.label}: implied ¥${impliedCny.toFixed(4)}/M`)
 }
+
+console.log('\n--- pricing rules ---')
+const k32 = rateFor('commandcode', 'moonshotai/Kimi-K3.2-Flash')
+check('Kimi K3.2 Flash matches its own row',
+  k32.label === 'Kimi K3.2 Flash' && k32.in === 0.30 && k32.out === 1.20 && k32.cacheRead === 0.006,
+  JSON.stringify(k32))
+const glm54 = rateFor('qwencloud', 'glm-5.4')
+check('GLM-5.4 matches its own CNY row',
+  glm54.label === 'GLM-5.4' && glm54.quotedInCny === true,
+  JSON.stringify(glm54))
+const dsUltra = rateFor('commandcode', 'deepseek/deepseek-v4.1-flash-ultrafast')
+check('DeepSeek V4.1 Flash Ultrafast matches its own row',
+  dsUltra.label === 'DeepSeek V4.1 Flash Ultrafast' && dsUltra.in === 1.20,
+  JSON.stringify(dsUltra))
+const dsFast = rateFor('commandcode', 'deepseek/deepseek-v4.1-flash-fast')
+check('DeepSeek V4.1 Flash Fast matches its own row',
+  dsFast.label === 'DeepSeek V4.1 Flash Fast' && dsFast.in === 0.16 && dsFast.cacheRead === 0.016,
+  JSON.stringify(dsFast))
+const helium = rateFor('antigravity-acp', 'gemini-4-helium')
+check('Gemini 4 Helium matches its own row',
+  helium.label === 'Gemini 4 Helium' && helium.in === 1.50,
+  JSON.stringify(helium))
+const opus56 = rateFor('antigravity-acp', 'claude-opus-5-6')
+check('Claude Opus 5.6 matches its own row',
+  opus56.label === 'Claude Opus 5.6' && opus56.in === 4,
+  JSON.stringify(opus56))
+const sonnet56 = rateFor('antigravity-acp', 'claude-sonnet-5-6')
+check('Claude Sonnet 5.6 matches its own row',
+  sonnet56.label === 'Claude Sonnet 5.6' && sonnet56.in === 2,
+  JSON.stringify(sonnet56))
+const localModel = rateFor('local', 'Qwen4-35B-A3B-UD-Q4_K_XL')
+check('local model prices at zero and is not unpriced',
+  localModel.label === '本地模型' && localModel.in === 0 && localModel.unpriced !== true,
+  JSON.stringify(localModel))
+const unknown = rateFor('custom-gw', 'unknown-brand-x')
+check('unknown model falls into unpriced catch-all', unknown.unpriced === true, JSON.stringify(unknown))
+check('reports version 2.2.0 in meta', usage.meta.version === '2.2.0', String(usage.meta.version))
+check('INDEX_VERSION is 5', INDEX_VERSION === 5, String(INDEX_VERSION))
 
 console.log('\n--- exchange rate resilience ---')
 // Every endpoint answers with something unparseable. The last known rate is
@@ -461,6 +506,11 @@ check('index holds every session',
   `${Object.keys(stored.sessions).length} vs ${usage.meta.sessionsOnDisk}`)
 check('index entries record the log revision',
   Object.values(stored.sessions).every((e) => typeof e.revision === 'number'))
+const storedKeys = Object.values(stored.sessions)
+  .flatMap((e) => Object.values(e.days ?? {}).flatMap((d) => Object.keys(d ?? {})))
+check('index v5 buckets are keyed by raw provider/model routes',
+  storedKeys.length > 0 && storedKeys.every((k) => k.includes('/')),
+  storedKeys.filter((k) => !k.includes('/')).slice(0, 5).join(', '))
 
 console.log('\n--- force refresh ---')
 const balanceBeforeForce = spawnCountFor('deepseek.com')

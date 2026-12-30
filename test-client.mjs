@@ -390,7 +390,8 @@ check('shows the exchange rate it converted with',
   '1 USD = ¥' + payload.usage.meta.usdToCny.toFixed(4))
 check('names where the rate came from', html.includes(payload.usage.meta.rateSource),
   payload.usage.meta.rateSource)
-check('renders the version footer', html.includes('dshx-token-cost v2.1.0'))
+check('meta version is 2.2.0', payload.usage.meta.version === '2.2.0', String(payload.usage.meta.version))
+check('renders the version footer', html.includes('dshx-token-cost v' + payload.usage.meta.version))
 check('renders the hourly chart card', html.includes('按小时用量'))
 check('the hourly chart draws an svg with bars',
   /aria-label="按小时的 token 用量与估算费用"/.test(html) && /<rect[^>]+fill="rgba\(88,166,255/.test(html))
@@ -418,6 +419,18 @@ if (sevenDay !== undefined) {
 }
 
 console.log('\n--- balance unavailable ---')
+const unpricedPayload = JSON.parse(payloadText)
+unpricedPayload.usage.meta = Object.assign({}, unpricedPayload.usage.meta, {
+  unpricedModels: ['custom-gw/unknown-brand-x'],
+})
+const unpricedHtml = await render(() => Promise.resolve({
+  ok: true, status: 200, json: () => Promise.resolve(unpricedPayload),
+}))
+check('unpriced warning prints actual route and fallback wording',
+  unpricedHtml.includes('custom-gw/unknown-brand-x')
+  && unpricedHtml.includes('暂按默认中档牌价估算')
+  && !unpricedHtml.includes('费用为零'))
+
 const noBalance = JSON.parse(payloadText)
 noBalance.balance = { available: false, reason: '未配置 DEEPSEEK_API_KEY' }
 const warn = await render(() => Promise.resolve({

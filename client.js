@@ -1430,14 +1430,10 @@ window.__ModuleLoader__.load({
         }
         if (usage && usage.available === true && meta) {
           const parts = []
-          // A preset is already named by its chip; a custom range is not, so
-          // the window actually answered is echoed here. It also reveals
-          // clamping, since the start shown is the one that was used.
-          // Presets (including `当月`) share one compact format; only custom
-          // ranges echo their dates.
-          // `当月` is sent to the host as from/to, so the host reports
-          // mode 'custom' for it too; the panel's own choice decides instead.
-          if (range.kind === 'custom' && typeof usage.fromDay === 'string') {
+          // A preset is already named by its chip; a custom range or `当月`
+          // (whose span changes with the calendar) echoes the dates actually
+          // answered, which also reveals clamping when it bites.
+          if ((range.kind === 'custom' || range.kind === 'month') && typeof usage.fromDay === 'string') {
             parts.push(usage.fromDay + ' → ' + usage.toDay
               + '（' + count(usage.windowDays) + ' 天）')
           }
@@ -1601,7 +1597,16 @@ window.__ModuleLoader__.load({
                         : '')
                   + '。 统计本机会话日志中的模型调用，'
                   + '含 ' + (meta ? count(meta.sessionsOnDisk) : '—') + ' 个会话'
-                  + (meta && meta.agoraSessionsOnDisk > 0 ? '（含 ' + count(meta.agoraSessionsOnDisk) + ' 场枢机议事）' : '')
+                  + (() => {
+                    const extras = []
+                    if (meta && meta.agoraSessionsOnDisk > 0) {
+                      extras.push(count(meta.agoraSessionsOnDisk) + ' 场枢机议事')
+                    }
+                    if (meta && meta.profileSessionsOnDisk > 0) {
+                      extras.push(count(meta.profileSessionsOnDisk) + ' 个独立配置会话')
+                    }
+                    return extras.length > 0 ? '（含 ' + extras.join('、') + '）' : ''
+                  })()
                   + (meta && meta.routeCount ? '、' + meta.routeCount + ' 条 provider 路由' : '')
                   + '；合计 token 为输入、输出、缓存读、缓存写四项之和。'),
                 React.createElement('div', null,
@@ -1622,7 +1627,7 @@ window.__ModuleLoader__.load({
                   : null,
                 meta && Array.isArray(meta.unpricedModels) && meta.unpricedModels.length > 0
                   ? React.createElement('div', { style: warnText },
-                      '有 ' + meta.unpricedModels.length + ' 个模型未在价目表中，费用为零：'
+                      '有 ' + meta.unpricedModels.length + ' 个模型未在价目表中，暂按默认中档牌价估算：'
                       + meta.unpricedModels.join('、'))
                   : null,
                 meta && meta.failed > 0
@@ -1631,7 +1636,8 @@ window.__ModuleLoader__.load({
                   : null),
 
               React.createElement('div', { style: { fontSize: 11, opacity: 0.4 } },
-                'dshx-token-cost v2.1.0 · 持久化插件（随客户端分发）'))
+                'dshx-token-cost v' + (meta && meta.version ? meta.version : '2.2.0')
+                + ' · 持久化插件（随客户端分发）'))
           : null)
     }
 

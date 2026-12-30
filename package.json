@@ -1,6 +1,6 @@
 {
   "name": "dshx-token-cost",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "A DSH settings page showing the DeepSeek account balance alongside daily token usage broken down by model, with the metered API cost it would have incurred.",
   "keywords": [
     "dsh",
